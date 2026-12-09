@@ -2,7 +2,8 @@ name: check
 
 # Windows 11 on Arm (GitHub-hosted, no GPU): does run.ps1 work end to end with
 # LM Studio's headless daemon (llmster), in Windows PowerShell 5.1, both normally
-# and in ConstrainedLanguage mode (as with Smart App Control)? Small models only.
+# and in ConstrainedLanguage mode (as with Smart App Control), and in PowerShell 7?
+# Also runs the exact README line against the published v1 tag. Small models only.
 # preflight: does LM Studio resolve each of the 7 real models to the Q8_0 file?
 
 on:
@@ -38,6 +39,20 @@ jobs:
           Get-Content -Raw -Encoding UTF8 run.ps1 | Invoke-Expression
           if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
 
+      - name: Run (PowerShell 7)
+        shell: pwsh
+        env:
+          LLMCMP_BASE: ${{ github.workspace }}
+          LLMCMP_MODELS: tests/models-ci.json
+          LLMCMP_TASKS: T1,T4,T5
+          LLMCMP_OUT: ${{ runner.temp }}\out\pwsh7
+          LLMCMP_YES: '1'
+          LLMCMP_MAX_OUTPUT: '2048'
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion), $($ExecutionContext.SessionState.LanguageMode)"
+          Get-Content -Raw -Encoding UTF8 run.ps1 | Invoke-Expression
+          if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
+
       # Windows PowerShell 5.1 reads __PSLockdownPolicy from the machine
       # environment only, so set it there; the next powershell starts in
       # ConstrainedLanguage mode.
@@ -60,6 +75,21 @@ jobs:
           Get-Content -Raw -Encoding UTF8 run.ps1 | Invoke-Expression
           if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
 
+      # The exact line from the README, from the published v1 tag (not this
+      # checkout), in ConstrainedLanguage mode as with Smart App Control.
+      - name: Run the published v1 line (Windows PowerShell 5.1, ConstrainedLanguage)
+        shell: powershell
+        env:
+          LLMCMP_MODELS: tests/models-ci.json
+          LLMCMP_TASKS: T1
+          LLMCMP_OUT: ${{ runner.temp }}\out\url
+          LLMCMP_YES: '1'
+          LLMCMP_MAX_OUTPUT: '2048'
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion), $($ExecutionContext.SessionState.LanguageMode)"
+          irm https://raw.githubusercontent.com/ry0y4n/local-llm-trial/v1/run.ps1 | iex
+          if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -80,7 +110,7 @@ jobs:
       - name: Score
         run: |
           status=0
-          for d in full clm; do
+          for d in full pwsh7 clm url; do
             f=$(ls out/$d/result-*.json 2>/dev/null | head -1)
             if [ -z "$f" ]; then echo "no result file in $d"; status=1; continue; fi
             python3 tools/score.py "$f" -o "report-$d.md" --ci || status=1
