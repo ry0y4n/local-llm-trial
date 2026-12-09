@@ -1,0 +1,103 @@
+name: check
+
+# Windows 11 on Arm (GitHub-hosted, no GPU): does run.ps1 work end to end with
+# LM Studio's headless daemon (llmster), in Windows PowerShell 5.1, both normally
+# and in ConstrainedLanguage mode (as with Smart App Control)? Small models only.
+# preflight: does LM Studio resolve each of the 7 real models to the Q8_0 file?
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: windows-11-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install llmster (LM Studio, headless)
+        shell: pwsh
+        run: irm https://lmstudio.ai/install.ps1 | iex
+
+      - name: Run (Windows PowerShell 5.1)
+        shell: powershell
+        env:
+          LLMCMP_BASE: ${{ github.workspace }}
+          LLMCMP_MODELS: tests/models-ci.json
+          LLMCMP_OUT: ${{ runner.temp }}\out\full
+          LLMCMP_YES: '1'
+          LLMCMP_MAX_OUTPUT: '2048'
+        run: |
+          lms daemon up
+          "PowerShell $($PSVersionTable.PSVersion), $($ExecutionContext.SessionState.LanguageMode)"
+          Get-Content -Raw -Encoding UTF8 run.ps1 | Invoke-Expression
+          if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
+
+      # Windows PowerShell 5.1 reads __PSLockdownPolicy from the machine
+      # environment only, so set it there; the next powershell starts in
+      # ConstrainedLanguage mode.
+      - name: Turn on ConstrainedLanguage mode for new PowerShell processes
+        shell: pwsh
+        run: '[Environment]::SetEnvironmentVariable(''__PSLockdownPolicy'', ''4'', ''Machine'')'
+
+      - name: Run (Windows PowerShell 5.1, ConstrainedLanguage)
+        shell: powershell
+        env:
+          LLMCMP_BASE: ${{ github.workspace }}
+          LLMCMP_MODELS: tests/models-ci.json
+          LLMCMP_TASKS: T1,T4,T5
+          LLMCMP_OUT: ${{ runner.temp }}\out\clm
+          LLMCMP_YES: '1'
+          LLMCMP_MAX_OUTPUT: '2048'
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion), $($ExecutionContext.SessionState.LanguageMode)"
+          if ($ExecutionContext.SessionState.LanguageMode -ne 'ConstrainedLanguage') { throw 'not in ConstrainedLanguage mode' }
+          Get-Content -Raw -Encoding UTF8 run.ps1 | Invoke-Expression
+          if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out
+          path: ${{ runner.temp }}\out
+          if-no-files-found: ignore
+
+  score:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: out
+          path: out
+      - name: Score
+        run: |
+          status=0
+          for d in full clm; do
+            f=$(ls out/$d/result-*.json 2>/dev/null | head -1)
+            if [ -z "$f" ]; then echo "no result file in $d"; status=1; continue; fi
+            python3 tools/score.py "$f" -o "report-$d.md" --ci || status=1
+            [ -f "report-$d.md" ] && tee -a "$GITHUB_STEP_SUMMARY" < "report-$d.md"
+          done
+          exit $status
+
+  preflight:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install llmster (LM Studio, headless)
+        shell: pwsh
+        run: irm https://lmstudio.ai/install.ps1 | iex
+      - name: Check that the 7 models resolve to Q8_0
+        shell: pwsh
+        run: |
+          "| model | status | GB | expected |`n|---|---|---|---|" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          ./tests/preflight.ps1

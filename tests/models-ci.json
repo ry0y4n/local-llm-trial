@@ -1,0 +1,4 @@
+[
+ {"id": "gemma-3-270m", "name": "Gemma 3 270M（CI 用）", "url": "https://huggingface.co/lmstudio-community/gemma-3-270m-it-GGUF", "quant": "Q8_0", "match": "gemma-3-270m", "gb": 0.3},
+ {"id": "qwen3-0.6b", "name": "Qwen3 0.6B（CI 用）", "url": "https://huggingface.co/lmstudio-community/Qwen3-0.6B-GGUF", "quant": "Q8_0", "match": "qwen3-0.6b", "gb": 0.8, "reasoning": "off"}
+]
