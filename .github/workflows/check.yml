@@ -3,7 +3,7 @@ name: check
 # Windows 11 on Arm (GitHub-hosted, no GPU): does run.ps1 work end to end with
 # LM Studio's headless daemon (llmster), in Windows PowerShell 5.1, both normally
 # and in ConstrainedLanguage mode (as with Smart App Control), and in PowerShell 7?
-# Also runs the exact README line against the published v1 tag. Small models only.
+# Also runs the exact README line against the published v2 tag. Small models only.
 # preflight: does LM Studio resolve each of the 7 real models to the Q8_0 file?
 
 on:
@@ -75,9 +75,9 @@ jobs:
           Get-Content -Raw -Encoding UTF8 run.ps1 | Invoke-Expression
           if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
 
-      # The exact line from the README, from the published v1 tag (not this
+      # The exact line from the README, from the published v2 tag (not this
       # checkout), in ConstrainedLanguage mode as with Smart App Control.
-      - name: Run the published v1 line (Windows PowerShell 5.1, ConstrainedLanguage)
+      - name: Run the published v2 line (Windows PowerShell 5.1, ConstrainedLanguage)
         shell: powershell
         env:
           LLMCMP_MODELS: tests/models-ci.json
@@ -87,7 +87,7 @@ jobs:
           LLMCMP_MAX_OUTPUT: '2048'
         run: |
           "PowerShell $($PSVersionTable.PSVersion), $($ExecutionContext.SessionState.LanguageMode)"
-          irm https://raw.githubusercontent.com/ry0y4n/local-llm-trial/v1/run.ps1 | iex
+          irm https://raw.githubusercontent.com/ry0y4n/local-llm-trial/v2/run.ps1 | iex
           if (-not (Get-ChildItem "$env:LLMCMP_OUT\result-*.json" -ErrorAction SilentlyContinue)) { throw 'no result file' }
 
       - uses: actions/upload-artifact@v4

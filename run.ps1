@@ -2,12 +2,13 @@
 #
 # LM Studio で、7つのローカル LLM に架空の日本語の課題を解かせ、答えと速さを1つのファイルに残す。
 # 使い方は README.md。PowerShell に次の1行を貼り付けて Enter キーを押す。
-#   irm https://raw.githubusercontent.com/ry0y4n/local-llm-trial/v1/run.ps1 | iex
+#   irm https://raw.githubusercontent.com/ry0y4n/local-llm-trial/v2/run.ps1 | iex
 #
 # 書き方の決まり（買ったばかりの Windows でそのまま動かすため）
 # - Windows PowerShell 5.1 で動くこと。
 # - Smart App Control などで PowerShell が制限モード（ConstrainedLanguage）になっていても動くこと。
 #   そのため、.NET の型（[System.…]、[math] など）、クラス、Add-Type を使わない。
+#   例外は、スリープを防ぐ所（Set-KeepAwake）だけ。Add-Type を試し、制限モードで使えなければ、設定を変える案内を出して先へ進む。
 # - 貼り付けて実行するので、param と exit を使わない（exit は PowerShell の窓ごと閉じる）。
 #   全体を1つの関数に入れて、最後にその関数を呼ぶ。
 # - API に送る文字は \uXXXX に直して ASCII だけにする（5.1 の文字コードの扱いに左右されないため）。
@@ -21,8 +22,8 @@ function Invoke-LocalLlmCompare {
   $ProgressPreference = 'SilentlyContinue'
   $env:NO_COLOR = '1'
 
-  $ScriptVersion = '1'
-  $Base = 'https://raw.githubusercontent.com/ry0y4n/local-llm-trial/v1'
+  $ScriptVersion = '2'
+  $Base = 'https://raw.githubusercontent.com/ry0y4n/local-llm-trial/v2'
   if ($env:LLMCMP_BASE) { $Base = $env:LLMCMP_BASE }
   $ModelsFile = 'models.json'
   if ($env:LLMCMP_MODELS) { $ModelsFile = $env:LLMCMP_MODELS }
@@ -31,7 +32,8 @@ function Invoke-LocalLlmCompare {
   $NoPrompt = ($env:LLMCMP_YES -eq '1')
   $Api = 'http://127.0.0.1:1234'
   $ContextLength = 32768
-  $MaxOutput = 8192
+  # 考える段階もこの中に入る。8192 では、考えるだけで使い切って答えが空になる課題があった（2026-12-17、2モデルで1つずつ）
+  $MaxOutput = 16384
   if ($env:LLMCMP_MAX_OUTPUT) { $MaxOutput = [int]$env:LLMCMP_MAX_OUTPUT }
   $Identifier = 'local-llm-trial'
 
@@ -101,12 +103,16 @@ function Invoke-LocalLlmCompare {
   function Find-ModelKey($Model, $List) {
     $q = $Model.quant.ToLower()
     $hits = @($List | Where-Object { $_.key -like "*$($Model.match)*" })
+    # いま選ばれている版が目当ての bit 数なら、印（@q8_0 など）のない名前を返す。
+    # LM Studio の画面から入れたモデルは variants に「名前@q8_0」を持つが、lms load はその名前を「Model not found」とする（0.4.31 で確認）
+    foreach ($h in $hits) {
+      if ($h.quantization -and "$($h.quantization.name)".ToLower() -eq $q) { return "$($h.key)" }
+    }
     foreach ($h in $hits) {
       if ($h.variants) {
         $v = @($h.variants | Where-Object { "$_".ToLower() -like "*$q*" })
         if ($v.Count -gt 0) { return "$($v[0])" }
       }
-      if ($h.quantization -and "$($h.quantization.name)".ToLower() -eq $q) { return "$($h.key)" }
     }
     if ($hits.Count -eq 1) { return "$($hits[0].key)" }
     $null
@@ -116,6 +122,18 @@ function Invoke-LocalLlmCompare {
 
   function Save-Json($Value, [string]$Path) {
     ConvertTo-Json -InputObject $Value -Depth 20 | Set-Content -LiteralPath $Path -Encoding UTF8
+  }
+
+  # 数時間かかるので、動いている間は PC が自動でスリープしないようにする（Windows の設定は変えない。終わるか、この画面を閉じると元に戻る）。
+  # 制限モードでは Add-Type が使えないので、そのときは $false を返し、設定を変えていただくよう表示する
+  function Set-KeepAwake([bool]$On) {
+    try {
+      if (-not ('LlmTrial.Power' -as [type])) {
+        Add-Type -Namespace LlmTrial -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+      }
+      $flags = if ($On) { [uint32]2147483649 } else { [uint32]2147483648 }
+      return ([LlmTrial.Power]::SetThreadExecutionState($flags) -ne 0)
+    } catch { return $false }
   }
 
   # ---------------------------------------------------------------- 準備
@@ -144,6 +162,9 @@ function Invoke-LocalLlmCompare {
 
   Say 'LM Studio のサーバーを起動しています…'
   $r = Invoke-Native $lms @('server', 'start')
+  # 受け口の番号は、LM Studio なら 1234、LM Studio を開かず Bionic だけなら 1235（どちらも既定）。決め打ちせず、いま開いている番号を聞く
+  $st = Invoke-Native $lms @('server', 'status', '--json', '--quiet')
+  if ("$($st.text)" -match '"port"\s*:\s*(\d+)') { $Api = "http://127.0.0.1:$($Matches[1])" }
   $ready = $false
   for ($i = 0; $i -lt 60; $i++) {
     try { $null = Invoke-Api 'GET' '/api/v1/models'; $ready = $true; break } catch { Start-Sleep -Seconds 2 }
@@ -181,6 +202,12 @@ function Invoke-LocalLlmCompare {
   Say '途中で止まったときは、同じ1行をもう一度実行すると、続きから始まります。'
   Say 'LM Studio で開いている（読み込んである）モデルがあれば、閉じてから始めます。'
   if (-not $NoPrompt) { $null = Read-Host '始めてよければ Enter キーを、やめるときは Ctrl キーを押しながら C キーを押してください' }
+
+  if (Set-KeepAwake $true) {
+    Say '終わるまで、この PC が自動でスリープしないようにしました。電源につないだまま、ふたは閉じないでください。' 'DarkGray'
+  } else {
+    Say 'この PC が途中でスリープすると止まります。Windows の「設定」の「電源」で、スリープするまでの時間を「なし」にしてください。' 'Yellow'
+  }
 
   # ---------------------------------------------------------------- ダウンロード
   $failedDownload = @{}
@@ -253,18 +280,29 @@ function Invoke-LocalLlmCompare {
       continue
     }
     Say ('  読み込みました（{0:N0}秒）' -f $rec.load.seconds)
+    # 考える深さ：「medium」を選べるモデルは medium にする（アプリの初めの設定と同じ）。指定しないと、API はいちばん深い設定を使うことがある
+    $effort = $m.reasoning
+    if (-not $effort) {
+      $entry = @($list | Where-Object { $_.key -eq ("$key" -split '@')[0] })
+      if ($entry.Count -gt 0 -and $entry[0].capabilities.reasoning -and (@($entry[0].capabilities.reasoning.allowed_options) -contains 'medium')) { $effort = 'medium' }
+    }
+    $rec.reasoning = $effort
     foreach ($t in $tasks) {
       $row = @{ id = $t.id }
       $body = @{ model = $Identifier; input = $t.prompt; max_output_tokens = $MaxOutput; store = $false }
-      if ($m.reasoning) { $body.reasoning = $m.reasoning }
+      if ($effort) { $body.reasoning = $effort }
       $t1 = Get-Date
       try {
-        $res = Invoke-Api 'POST' '/api/v1/chat' $body 3600
+        $res = Invoke-Api 'POST' '/api/v1/chat' $body 7200
         $row.seconds = ((Get-Date) - $t1).TotalSeconds
         $row.answer = -join @($res.output | Where-Object { $_.type -eq 'message' } | ForEach-Object { "$($_.content)" })
         $row.reasoning = -join @($res.output | Where-Object { $_.type -eq 'reasoning' } | ForEach-Object { "$($_.content)" })
         $row.stats = $res.stats
-        Say ('  課題 {0}：{1:N0}秒' -f $t.id, $row.seconds)
+        if ($row.answer) {
+          Say ('  課題 {0}：{1:N0}秒' -f $t.id, $row.seconds)
+        } else {
+          Say ('  課題 {0}：{1:N0}秒（考える途中で長さの上限に届き、答えが出ませんでした）' -f $t.id, $row.seconds) 'Yellow'
+        }
       } catch {
         $row.seconds = ((Get-Date) - $t1).TotalSeconds
         $row.error = Get-ErrorText $_
@@ -308,6 +346,7 @@ function Invoke-LocalLlmCompare {
     models = $all
   }
   $null = Invoke-Native $lms @('server', 'stop')
+  $null = Set-KeepAwake $false
   $resultFile = Join-Path $WorkDir ("result-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmm'))
   Save-Json $result $resultFile
 

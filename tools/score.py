@@ -74,6 +74,8 @@ def main():
         speeds = [t["stats"]["tokens_per_second"] for t in tasks if t.get("stats") and t["stats"].get("tokens_per_second")]
         passed = total = 0
         details += ["", f"## {m['name']}", ""]
+        empty = [t["id"] for t in tasks if not t.get("answer")]
+        note = m.get("error") or (f"答えなし：{'、'.join(empty)}" if empty else "")
         if m.get("error"):
             problems.append(f"{m['name']}: {m['error']}")
         for t in tasks:
@@ -92,7 +94,7 @@ def main():
             details += ["```", (t.get("answer") or t.get("error") or "").strip(), "```"]
         load = (m.get("load") or {}).get("seconds")
         avg = sum(speeds) / len(speeds) if speeds else 0
-        lines.append(f"| {m['name']} | {load:.0f} | {avg:.1f} | {passed}/{total} | {m.get('error', '')} |" if load is not None
+        lines.append(f"| {m['name']} | {load:.0f} | {avg:.1f} | {passed}/{total} | {note} |" if load is not None
                      else f"| {m['name']} | - | - | - | {m.get('error', '')} |")
     report = "\n".join(lines + details) + "\n"
     if args.out:
